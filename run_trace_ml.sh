@@ -1,8 +1,21 @@
 #!/bin/bash
 set -e
 
-# Load the virtual environment we created
-source /scratch/hx2493/project/llm_example_run/.venv_trace_ml/bin/activate
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Load the repo-local virtual environment (not committed to git)
+VENV_ACTIVATE="${REPO_ROOT}/.venv_trace_ml/bin/activate"
+if [[ ! -f "${VENV_ACTIVATE}" ]]; then
+    echo "[ERROR] Missing virtual environment: ${VENV_ACTIVATE}" 1>&2
+    echo "Create it with:" 1>&2
+    echo "  python3 -m venv .venv_trace_ml" 1>&2
+    echo "  source .venv_trace_ml/bin/activate" 1>&2
+    echo "  pip install -U pip" 1>&2
+    echo "  pip install numpy torch matplotlib scikit-learn" 1>&2
+    exit 1
+fi
+
+source "${VENV_ACTIVATE}"
 
 echo "====================================="
 echo "1. Preprocessing Trace Data"
