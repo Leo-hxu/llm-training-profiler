@@ -1,0 +1,106 @@
+#!/bin/bash
+#SBATCH -J ds67b_full_tp_h200
+#SBATCH -p h200_tandon
+#SBATCH -t 01:00:00
+#SBATCH -c 12
+#SBATCH --mem=240G
+#SBATCH --gres=gpu:h200:4
+#SBATCH --account=torch_pr_119_tandon_priority
+#SBATCH -o logs_train/ds67b_full_tp_h200_%j.out
+#SBATCH -e logs_train/ds67b_full_tp_h200_%j.err
+
+set -euo pipefail
+
+cd /scratch/hx2493/project/llm_example_run
+mkdir -p traces logs_train checkpoints bundles
+
+source /scratch/hx2493/conda/miniforge3/bin/activate
+conda activate llm_env
+
+export HF_HOME=/scratch/hx2493/hf_cache
+export TRANSFORMERS_CACHE=/scratch/hx2493/hf_cache
+export TMPDIR=/scratch/hx2493/tmp
+export TRITON_CACHE_DIR=/scratch/hx2493/tmp/triton
+export TORCH_EXTENSIONS_DIR=/scratch/hx2493/tmp/torch_ext
+mkdir -p "$HF_HOME" "$TMPDIR" "$TRITON_CACHE_DIR" "$TORCH_EXTENSIONS_DIR"
+
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export NCCL_ASYNC_ERROR_HANDLING=1
+export NCCL_DEBUG=WARN
+
+MODEL="deepseek-ai/deepseek-llm-67b-base"
+
+# TP mode: single process sees all 4 GPUs and HF shards with device_map=auto
+export PARALLEL_MODE=tp
+export CUDA_VISIBLE_DEVICES=0,1,2,3
+
+# Conservative "stability-first" knobs for 67B full training
+SEQ_LEN=512
+BATCH_SIZE=1
+ACCUM_STEPS=64
+TOTAL_STEPS=999999
+LR=5e-7
+WARMUP_STEPS=20
+PRINT_EVERY=1
+DATASET_SIZE=2048
+
+echo "[CFG] model=$MODEL method=qlora parallel=tp gpus=$CUDA_VISIBLE_DEVICES"
+echo "[CFG] seq_len=$SEQ_LEN batch_size=$BATCH_SIZE accum_steps=$ACCUM_STEPS lr=$LR"
+
+export RUN_TAG="deepseek67b_base_full_tp_4xH200_seq${SEQ_LEN}_bs${BATCH_SIZE}_accum${ACCUM_STEPS}_${SLURM_JOB_ID}_$(date +%Y%m%d_%H%M%S)"
+CSV="traces/${RUN_TAG}_power.csv"
+PIDF="traces/${RUN_TAG}.pid"
+
+echo "timestamp,gpu,power_w,util_gpu,util_mem,mem_used_mb,mem_total_mb,temp_c" > "$CSV"
+(
+  while true; do
+    ts=$(date +%s.%3N)
+    nvidia-smi --query-gpu=index,power.draw,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu \
+      --format=csv,noheader,nounits \
+    | awk -v t="$ts" -F',' '{gsub(/^[ \t]+|[ \t]+$/,"",$0); print t","$0}'
+    sleep 0.2
+  done
+) >> "$CSV" &
+echo $! > "$PIDF"
+
+cleanup () {
+  kill "$(cat "$PIDF")" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# 30 min timed run for stable profiling window
+(timeout --signal=SIGINT 1800 \
+accelerate launch \
+  --num_processes=1 \
+  --mixed_precision=no \
+  --dynamo_backend=no \
+  pybench/dist_llm_train.py \
+    --model "$MODEL" \
+    --method qlora \
+    --sync_mode async \
+    --seq_len "$SEQ_LEN" \
+    --batch_size "$BATCH_SIZE" \
+    --accum_steps "$ACCUM_STEPS" \
+    --dataset_size "$DATASET_SIZE" \
+    --total_steps "$TOTAL_STEPS" \
+    --print_every "$PRINT_EVERY" \
+    --lr "$LR" \
+    --warmup_steps "$WARMUP_STEPS" \
+    --ckpt_every 20 \
+    --ckpt_dir checkpoints \
+) || true
+
+cleanup
+python plot_power_grid_4gpu.py "$CSV" || true
+
+BUNDLE="bundles/job${SLURM_JOB_ID}_${RUN_TAG}.tgz"
+tar -czf "$BUNDLE" \
+  "logs_train/ds67b_full_tp_h200_${SLURM_JOB_ID}.out" \
+  "logs_train/ds67b_full_tp_h200_${SLURM_JOB_ID}.err" \
+  "$CSV" \
+  "traces/${RUN_TAG}_power_grid.png" \
+  || true
+
+echo "[DONE] RUN_TAG=$RUN_TAG"
+echo "[BUNDLE] $BUNDLE"
+ls -lh "$CSV" "traces/${RUN_TAG}_power_grid.png" "$BUNDLE" || true

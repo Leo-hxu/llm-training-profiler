@@ -1,0 +1,59 @@
+# Python相关
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# 虚拟环境
+.env
+.venv
+.venv_trace_ml/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# 备份/临时文件
+*.bak
+*.bak_*
+
+# 项目产生的庞大数据和模型文件 (极其重要，绝对不能 push)
+checkpoints/
+logs_train/
+traces/
+bundles/
+
+# trace_ml 里保留代码，忽略数据/产物
+trace_ml/data/
+trace_ml/ckpts/
+trace_ml/plots/
+trace_ml/__pycache__/
+
+# Slurm 集群日志
+slurm/*.out
+slurm/*.err
+*.log
+
+# 操作系统自动生成的文件
+.DS_Store
+Thumbs.db
